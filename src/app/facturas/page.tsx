@@ -130,6 +130,42 @@ export default function Facturas() {
     );
   }
 
+  const [anulando, setAnulando] = useState<number | null>(null);
+
+  /** Anula una factura que no debía registrarse — revierte el Gasto Real si ya se había
+   *  sumado (ver /api/facturas/anular), nunca borra la fila. */
+  async function anularFactura(f: FacturaConResolucion) {
+    const confirmado = window.confirm(
+      `¿Anular esta factura de ${f.proveedor} por ${moneda2(f.monto)}? ` +
+        (f.registrado.trim().toLowerCase().startsWith("ok") && !f.registrado.toLowerCase().includes("mes pasado")
+          ? "Ya se había sumado al Gasto Real de BD_CAPEX — se va a revertir ese monto."
+          : "Todavía no se había sumado al Gasto Real, así que no hace falta tocar BD_CAPEX.")
+    );
+    if (!confirmado) return;
+
+    setAnulando(f.filaExcel);
+    try {
+      const res = await fetch("/api/facturas/anular", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filaFactura: f.filaExcel }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "No se pudo anular la factura.");
+      actualizarFacturaLocal(f.filaExcel, { registrado: `anulada (estaba: ${f.registrado})` });
+      setMensaje({
+        tipo: "ok",
+        texto: json.gastoRealRevertido
+          ? `Factura anulada. Gasto Real: ${moneda2(json.gastoRealAnterior)} → ${moneda2(json.gastoRealNuevo)}.`
+          : "Factura anulada (no afectaba el Gasto Real).",
+      });
+    } catch (e) {
+      setMensaje({ tipo: "error", texto: (e as Error).message });
+    } finally {
+      setAnulando(null);
+    }
+  }
+
   async function cargar() {
     setCargando(true);
     setError(null);
@@ -690,7 +726,7 @@ export default function Facturas() {
             " Todos los campos de la tabla de abajo son editables directo — se guardan al salir del campo. Cambiar el Mes solo corrige la etiqueta de esta factura, no vuelve a sumar ni restar del presupuesto. El Monto solo se puede corregir cuando la app identifica con certeza a qué fila/mes de BD_CAPEX corresponde (si no, sale de solo lectura, con una nota)."}
         </p>
         <div className="overflow-x-auto p-4">
-          <table className="border-collapse" style={{ tableLayout: "fixed", width: "100%", minWidth: 1630 }}>
+          <table className="border-collapse" style={{ tableLayout: "fixed", width: "100%", minWidth: 1750 }}>
             <colgroup>
               <col style={{ width: 110 }} />
               <col style={{ width: 90 }} />
@@ -703,6 +739,7 @@ export default function Facturas() {
               <col style={{ width: 140 }} />
               <col style={{ width: 110 }} />
               <col style={{ width: 270 }} />
+              <col style={{ width: 120 }} />
             </colgroup>
             <thead>
               <tr className="text-left" style={{ color: "var(--texto-suave)" }}>
@@ -717,6 +754,7 @@ export default function Facturas() {
                 <th className="py-2 pr-3 text-xs font-semibold">N° Factura</th>
                 <th className="py-2 pr-3 text-xs font-semibold">RUC</th>
                 <th className="py-2 pr-3 text-xs font-semibold">Comentarios</th>
+                <th className="py-2 pr-3 text-xs font-semibold">Estado</th>
               </tr>
             </thead>
             <tbody>
@@ -822,6 +860,24 @@ export default function Facturas() {
                       className="text-xs"
                       onGuardado={(v) => actualizarFacturaLocal(f.filaExcel, { comentarios: String(v) })}
                     />
+                  </td>
+                  <td className="py-1.5 pr-3 text-xs">
+                    {f.registrado.trim().toLowerCase().startsWith("anulada") ? (
+                      <span style={{ color: "var(--peligro)" }} title={f.registrado}>
+                        Anulada
+                      </span>
+                    ) : puedeEditar ? (
+                      <button
+                        type="button"
+                        className="boton-secundario text-xs"
+                        onClick={() => anularFactura(f)}
+                        disabled={anulando === f.filaExcel}
+                      >
+                        {anulando === f.filaExcel ? "Anulando…" : "Anular"}
+                      </button>
+                    ) : (
+                      <span style={{ color: "var(--texto-suave)" }}>{f.registrado}</span>
+                    )}
                   </td>
                 </tr>
               ))}
