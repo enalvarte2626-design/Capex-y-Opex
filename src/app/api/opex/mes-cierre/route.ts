@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ErrorSharePoint, camposFaltantesOpex, obtenerConfiguracionOpex, resolverArchivoPorShareUrl } from "@/lib/sharepoint";
-import { leerMesCierre, escribirMesCierre } from "@/lib/mesCierreConfig";
+import { leerMesCierre, escribirMesCierreYActualizarForecast } from "@/lib/mesCierreConfig";
 import { NOMBRES_MES_CIERRE } from "@/lib/capex";
 
 export const dynamic = "force-dynamic";
@@ -49,7 +49,7 @@ export async function POST(request: Request) {
       // Reabrir: retrocede exactamente el último mes cerrado, nunca más de uno de un
       // salto. De acá en adelante una factura nueva de ese mes vuelve a sumar al Gasto
       // Real al registrarla — tal como era antes de haberlo cerrado.
-      await escribirMesCierre(config, archivo, mesNuevo);
+      await escribirMesCierreYActualizarForecast(config, archivo, mesNuevo);
       return NextResponse.json({
         ok: true,
         mesCierre: mesNuevo,
@@ -72,7 +72,7 @@ export async function POST(request: Request) {
       );
     }
 
-    await escribirMesCierre(config, archivo, mesNuevo);
+    await escribirMesCierreYActualizarForecast(config, archivo, mesNuevo);
     return NextResponse.json({
       ok: true,
       mesCierre: mesNuevo,
