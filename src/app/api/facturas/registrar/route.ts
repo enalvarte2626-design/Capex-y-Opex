@@ -8,6 +8,7 @@ import {
   resolverArchivoPorShareUrl,
 } from "@/lib/sharepoint";
 import {
+  ENCABEZADOS_FILA_PROYECTO,
   ENCABEZADOS_MONTO_EUROS,
   ENCABEZADOS_NUEVOS_FACTURAS,
   extraerProyectos,
@@ -142,13 +143,18 @@ export async function POST(request: Request) {
     if (!leerCeldaCruda(wb, HOJA_FACTURAS, "O1")) {
       await escribirFila(config, archivo, HOJA_FACTURAS, 1, "O", "P", ENCABEZADOS_MONTO_EUROS);
     }
+    if (!leerCeldaCruda(wb, HOJA_FACTURAS, "Q1")) {
+      await escribirFila(config, archivo, HOJA_FACTURAS, 1, "Q", "Q", ENCABEZADOS_FILA_PROYECTO);
+    }
 
     // 3) Agrega la factura al final de la hoja de facturas. El mes al que pertenece el
     //    gasto ya no se embebe como texto en Comentarios ("Periodo X") — vive directo en
-    //    su propia columna (Mes Real), así Comentarios queda libre para notas reales.
+    //    su propia columna (Mes Real), así Comentarios queda libre para notas reales. La
+    //    fila de BD_CAPEX (columna Q) se guarda directo — así, si luego se edita el texto
+    //    del Detalle/Proyecto en BD_CAPEX, esta factura no pierde su vínculo con el proyecto.
     const ultimaFila = ultimaFilaConDatosEscaneada(wb, HOJA_FACTURAS);
     const filaNueva = ultimaFila + 1;
-    await escribirFila(config, archivo, HOJA_FACTURAS, filaNueva, "A", "P", [
+    await escribirFila(config, archivo, HOJA_FACTURAS, filaNueva, "A", "Q", [
       fechaAExcelSerial(fecha),
       recurso,
       proveedor,
@@ -165,6 +171,7 @@ export async function POST(request: Request) {
       mes,
       montoEuros ?? "",
       moneda === "EUR" ? tipoCambioEur : "",
+      filaProyecto,
     ]);
 
     // Nunca se suma acá — ni mes pasado (frozen para siempre) ni mes abierto (queda

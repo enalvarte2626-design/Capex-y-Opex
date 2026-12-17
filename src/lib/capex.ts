@@ -83,6 +83,10 @@ export interface FacturaCapex {
    *  servicio de julio). `null` solo si ni la columna "Mes Real" ni el viejo texto
    *  "Periodo X" en Comentarios (facturas de antes de esta columna) traen un mes válido. */
   mesReal: number | null;
+  /** Fila de BD_CAPEX guardada de forma directa al registrar la factura (igual que
+   *  "Fila Presupuesto" en OPEX) — `null` en facturas registradas antes de que existiera
+   *  esta columna, que se siguen resolviendo por texto (ver resolverFacturaABDCapex). */
+  filaProyecto: number | null;
 }
 
 export const NOMBRES_MES_CIERRE = [
@@ -122,20 +126,25 @@ export function resolverProyectos(proyectos: ProyectoCapex[], mesCierre: number)
 }
 
 /**
- * Encuentra a qué fila de BD_CAPEX (y qué mes) corresponde una factura, usando "Proyecto"
- * = Detalle exacto de esa fila, y el mes de "Mes Real" (columna dedicada) — o, para
- * facturas registradas antes de que existiera esa columna, el viejo texto "Periodo
- * {Mes}…" dentro de Comentarios. Si no hay una coincidencia única, devuelve null — esas
- * facturas no permiten editar el Monto porque no se puede ajustar el Gasto Real con
- * certeza.
+ * Encuentra a qué fila de BD_CAPEX (y qué mes) corresponde una factura.
+ *
+ * Primero intenta con `factura.filaProyecto` (la fila que la propia factura ya guarda de
+ * forma directa desde que se registró, mismo criterio que usa OPEX) — si esa fila sigue
+ * existiendo en BD_CAPEX, se usa tal cual, sin adivinar nada por texto. Esto es lo único
+ * confiable cuando alguien edita el Proyecto/Detalle de esa fila DESPUÉS de haber
+ * registrado la factura (algo que ya pasó en la práctica): el texto guardado en la
+ * factura queda desactualizado, pero la fila sigue siendo la misma.
+ *
+ * Si la factura no tiene `filaProyecto` guardado (registrada antes de que existiera esa
+ * columna), cae al criterio viejo: "Proyecto" = Detalle exacto de esa fila, y el mes de
+ * "Mes Real" — o, para facturas más viejas todavía, el texto "Periodo {Mes}…" dentro de
+ * Comentarios. Si no hay una coincidencia única, devuelve null — esas facturas no
+ * permiten editar el Monto porque no se puede ajustar el Gasto Real con certeza.
  */
 export function resolverFacturaABDCapex(
-  factura: { proyecto: string; comentarios: string; mesReal: number | null },
+  factura: { proyecto: string; comentarios: string; mesReal: number | null; filaProyecto?: number | null },
   proyectos: ProyectoCapex[]
 ): { filaProyecto: number; mes: number } | null {
-  const textoProyecto = factura.proyecto.trim().toLowerCase();
-  if (!textoProyecto) return null;
-
   let mes = factura.mesReal;
   if (mes == null) {
     const mesMatch = factura.comentarios.match(/Periodo\s+([A-Za-zÀ-ÿ]+)/i);
@@ -146,6 +155,16 @@ export function resolverFacturaABDCapex(
     mes = indiceMes + 1;
   }
   if (mes < 1 || mes > 12) return null;
+
+  if (factura.filaProyecto != null) {
+    const existe = proyectos.some((p) => p.filaExcel === factura.filaProyecto);
+    if (existe) return { filaProyecto: factura.filaProyecto, mes };
+    // La fila guardada ya no existe (se borró esa fila de BD_CAPEX) — cae al criterio
+    // por texto como último intento, en vez de rendirse directo.
+  }
+
+  const textoProyecto = factura.proyecto.trim().toLowerCase();
+  if (!textoProyecto) return null;
 
   const coincidencias = proyectos.filter((p) => {
     const detalle = p.detalle.trim().toLowerCase();

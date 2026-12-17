@@ -38,6 +38,11 @@ export const COL_FACTURAS = {
   // cambio Euro↔Dólar es un dato aparte, solo aplica a facturas ingresadas en Euros.
   montoEuros: 14, // O: Monto en Euros — solo cuando se ingresó en Euros
   tipoCambioEur: 15, // P: Tipo de cambio Euro→Dólar usado para convertir esta factura
+  // Q: fila de BD_CAPEX guardada de forma directa al registrar la factura (igual que ya
+  // hace OPEX con "Fila Presupuesto") — para no tener que adivinar por texto si
+  // Proyecto/Detalle de esa fila se editan después. Facturas de antes de esta columna
+  // quedan sin este dato, y se resuelven por el criterio viejo (texto) como respaldo.
+  filaProyecto: 16, // Q
 } as const;
 
 export const ENCABEZADOS_NUEVOS_FACTURAS = [
@@ -52,6 +57,10 @@ export const ENCABEZADOS_NUEVOS_FACTURAS = [
  *  Euros. Se agregan por separado (mismo criterio: si la celda O1 ya tiene algo, no se
  *  vuelve a escribir) porque este soporte se sumó en un cambio posterior. */
 export const ENCABEZADOS_MONTO_EUROS = ["Monto Euros", "Tipo de Cambio Euro"];
+
+/** Encabezado de la columna Q (filaProyecto) — se agrega por separado, mismo criterio
+ *  que las anteriores (si Q1 ya tiene algo, no se vuelve a escribir). */
+export const ENCABEZADOS_FILA_PROYECTO = ["Fila BD_CAPEX"];
 
 const NOMBRES_MES_MIN = [
   "enero",
@@ -235,6 +244,9 @@ export function extraerFacturas(wb: XLSX.WorkBook, nombreHoja: string): FacturaC
     const montoEuros = montoEurosTxt !== "" && montoEurosTxt != null ? aNumero(montoEurosTxt) : null;
     const tipoCambioEur = tipoCambioEurTxt !== "" && tipoCambioEurTxt != null ? aNumero(tipoCambioEurTxt) : null;
 
+    const filaProyectoTxt = fila[COL_FACTURAS.filaProyecto];
+    const filaProyecto = filaProyectoTxt !== "" && filaProyectoTxt != null ? aNumero(filaProyectoTxt) || null : null;
+
     facturas.push({
       filaExcel: i + 1,
       periodoFacturado: periodoTexto,
@@ -255,6 +267,7 @@ export function extraerFacturas(wb: XLSX.WorkBook, nombreHoja: string): FacturaC
       mesReal,
       montoEuros,
       tipoCambioEur,
+      filaProyecto,
     });
   }
   return facturas;
