@@ -3,11 +3,14 @@ import {
   ErrorSharePoint,
   camposFaltantes,
   descargarContenido,
+  escribirCelda,
   escribirFila,
+  leerCelda,
   obtenerConfiguracionSharePoint,
   resolverArchivoPorShareUrl,
 } from "@/lib/sharepoint";
 import {
+  COL_BD,
   ENCABEZADOS_FILA_PROYECTO,
   ENCABEZADOS_MONTO_EUROS,
   ENCABEZADOS_NUEVOS_FACTURAS,
@@ -17,6 +20,7 @@ import {
   leerWorkbook,
   ultimaFilaConDatosEscaneada,
 } from "@/lib/capex-parse";
+import { columnaALetra } from "@/lib/capex-editable";
 import { TIPO_CAMBIO_EUR_POR_DEFECTO, TIPO_CAMBIO_POR_DEFECTO } from "@/lib/opex-constantes";
 import { leerMesCierre, mesesCerradosPorNombreArchivo } from "@/lib/mesCierreConfig";
 
@@ -113,13 +117,14 @@ export async function POST(request: Request) {
     const archivo = await resolverArchivoPorShareUrl(config);
     const hojaProyectos = process.env.SP_CAPEX_HOJA?.trim() || "BD_CAPEX";
 
-    // Una factura NUNCA suma al Gasto Real de BD_CAPEX al registrarla — ni siquiera la
-    // de un mes todavía abierto. Queda en el historial de facturas como "pendiente de
-    // cierre", y recién se suma TODA DE GOLPE cuando ese mes se cierra de verdad (ver
-    // /api/capex/mes-cierre) — así el Dashboard nunca mezcla gasto "provisional" de un
-    // mes que todavía se puede seguir corrigiendo con el gasto ya definitivo. Un mes YA
-    // cerrado (`esMesPasado`) sigue frozen para siempre: la factura queda en el
-    // historial pero nunca se suma, porque ese presupuesto ya se presentó como cerrado.
+    // Un mes ya CERRADO sí se puede registrar — queda en el historial de facturas —
+    // pero NUNCA suma al Gasto Real de BD_CAPEX, para no mover un presupuesto que ya se
+    // presentó como cerrado. Un mes todavía ABIERTO sí suma de inmediato a Gasto Real
+    // (se ve reflejado en Excel apenas se registra) — eso es solo el dato crudo: el
+    // Dashboard (KPIs/Forecast/Diferencia) igual lo sigue tratando como Forecast hasta
+    // que el mes se cierre de verdad, porque resolverProyecto() ignora el Real de
+    // cualquier mes que todavía no esté en mesCierre, sin importar lo que haya en la
+    // celda. Por eso es seguro sumar acá sin esperar al cierre.
     const mesCierre = await leerMesCierre(config, archivo, Math.max(0, mesesCerradosPorNombreArchivo(archivo.nombre) - 1));
     const esMesPasado = mes <= mesCierre;
 
@@ -162,7 +167,7 @@ export async function POST(request: Request) {
       textoProyecto,
       monto,
       numeroFactura,
-      esMesPasado ? "ok (mes pasado, no afecta presupuesto)" : "pendiente de cierre",
+      esMesPasado ? "ok (mes pasado, no afecta presupuesto)" : "ok",
       comentarioExtra?.trim() ?? "",
       moneda,
       montoSoles ?? "",
@@ -174,8 +179,29 @@ export async function POST(request: Request) {
       filaProyecto,
     ]);
 
-    // Nunca se suma acá — ni mes pasado (frozen para siempre) ni mes abierto (queda
-    // "pendiente de cierre", se suma de golpe recién cuando ese mes se cierre).
+    // Un mes pasado queda solo en el historial de facturas — nunca toca BD_CAPEX.
+    if (esMesPasado) {
+      return NextResponse.json({
+        ok: true,
+        filaFactura: filaNueva,
+        monto,
+        montoSoles,
+        tipoCambio,
+        montoEuros,
+        tipoCambioEur: moneda === "EUR" ? tipoCambioEur : null,
+        presupuestoActualizado: false,
+        aviso: `Mes pasado: la factura quedó registrada en el historial, pero no se sumó al Gasto Real de ${hojaProyectos}.`,
+      });
+    }
+
+    // 4) Suma el monto (USD) al Gasto Real del mes correspondiente en BD_CAPEX (no
+    //    reemplaza: un proyecto puede tener varias facturas en el mismo mes).
+    const colReal = columnaALetra(COL_BD.primerMesReal + (mes - 1) * 2);
+    const direccionReal = `${colReal}${filaProyecto}`;
+    const valorActual = await leerCelda(config, archivo, hojaProyectos, direccionReal);
+    const nuevoValor = valorActual + monto;
+    await escribirCelda(config, archivo, hojaProyectos, direccionReal, nuevoValor);
+
     return NextResponse.json({
       ok: true,
       filaFactura: filaNueva,
@@ -184,10 +210,10 @@ export async function POST(request: Request) {
       tipoCambio,
       montoEuros,
       tipoCambioEur: moneda === "EUR" ? tipoCambioEur : null,
-      presupuestoActualizado: false,
-      aviso: esMesPasado
-        ? `Mes pasado: la factura quedó registrada en el historial, pero no se sumó al Gasto Real de ${hojaProyectos}.`
-        : `Queda pendiente de cierre — se va a sumar al Gasto Real de ${hojaProyectos} recién cuando se cierre ese mes.`,
+      presupuestoActualizado: true,
+      celdaActualizada: `${hojaProyectos}!${direccionReal}`,
+      gastoRealAnterior: valorActual,
+      gastoRealNuevo: nuevoValor,
     });
   } catch (e) {
     const mensaje = e instanceof ErrorSharePoint ? e.message : `Error inesperado: ${(e as Error).message}`;
