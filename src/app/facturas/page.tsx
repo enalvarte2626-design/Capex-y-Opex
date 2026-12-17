@@ -31,6 +31,15 @@ interface Respuesta {
 
 const HOY = () => new Date().toISOString().slice(0, 10);
 
+/** true si esta factura de verdad llegó a sumar su monto al Gasto Real de BD_CAPEX —
+ *  "ok" a secas (se sumó al registrarla) u "ok (sumado al cerrar ...)" (se sumó de
+ *  golpe al cerrar un mes, bajo el esquema anterior). "pendiente de cierre" y "...mes
+ *  pasado..." nunca llegaron a sumar nada. */
+function yaSeSumoAlGastoReal(f: { registrado: string }): boolean {
+  const estado = f.registrado.trim().toLowerCase();
+  return estado.startsWith("ok") && !estado.includes("mes pasado");
+}
+
 /** Mismo formulario "en blanco" tanto para el estado inicial como para limpiarlo por
  *  completo después de cada registro — así no queda ningún campo pegado de la factura
  *  anterior (Proyecto, Detalle, Responsable, Empresa, RUC, etc.), solo lo que ya viene
@@ -131,13 +140,66 @@ export default function Facturas() {
   }
 
   const [anulando, setAnulando] = useState<number | null>(null);
+  const [moviendo, setMoviendo] = useState<number | null>(null);
+
+  /** Mueve el monto ya sumado de una factura, entre meses de BD_CAPEX — hace falta
+   *  cuando alguien corrigió solo la etiqueta "Mes" (que nunca mueve el monto por sí
+   *  sola, ver CampoMes) y el Excel quedó desalineado con lo que dice la factura. Pide
+   *  los dos meses por separado porque la etiqueta actual puede ya estar mal: nunca se
+   *  asume de dónde viene el dinero, se confirma a mano contra el Excel. */
+  async function moverMesFactura(f: FacturaConResolucion) {
+    const mesOrigenTexto = window.prompt(
+      `¿En qué mes está sumado AHORA MISMO este monto (${moneda2(f.monto)}) en BD_CAPEX? Compáralo contra el Excel — puede no ser el que dice la etiqueta "Mes" de esta factura.\n\n` +
+        NOMBRES_MES_CIERRE.map((n, i) => `${i + 1}=${n}`).join(", ")
+    );
+    if (!mesOrigenTexto) return;
+    const mesOrigen = Number(mesOrigenTexto);
+    if (!Number.isInteger(mesOrigen) || mesOrigen < 1 || mesOrigen > 12) {
+      window.alert("Mes de origen inválido.");
+      return;
+    }
+    const mesDestinoTexto = window.prompt(`¿A qué mes lo quieres mover? (1=Enero … 12=Diciembre)`, String(f.mesReal ?? ""));
+    if (!mesDestinoTexto) return;
+    const mesDestino = Number(mesDestinoTexto);
+    if (!Number.isInteger(mesDestino) || mesDestino < 1 || mesDestino > 12) {
+      window.alert("Mes de destino inválido.");
+      return;
+    }
+    if (mesOrigen === mesDestino) {
+      window.alert("El mes de origen y destino no pueden ser el mismo.");
+      return;
+    }
+
+    setMoviendo(f.filaExcel);
+    try {
+      const res = await fetch("/api/facturas/mover-mes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filaFactura: f.filaExcel, mesOrigen, mesDestino }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "No se pudo mover el monto.");
+      actualizarFacturaLocal(f.filaExcel, { mesReal: mesDestino });
+      setMensaje({
+        tipo: "ok",
+        texto:
+          `Monto movido de ${NOMBRES_MES_CIERRE[mesOrigen - 1]} a ${NOMBRES_MES_CIERRE[mesDestino - 1]}. ` +
+          `${NOMBRES_MES_CIERRE[mesOrigen - 1]}: ${moneda2(json.origenAnterior)} → ${moneda2(json.origenNuevo)}. ` +
+          `${NOMBRES_MES_CIERRE[mesDestino - 1]}: ${moneda2(json.destinoAnterior)} → ${moneda2(json.destinoNuevo)}.`,
+      });
+    } catch (e) {
+      setMensaje({ tipo: "error", texto: (e as Error).message });
+    } finally {
+      setMoviendo(null);
+    }
+  }
 
   /** Anula una factura que no debía registrarse — revierte el Gasto Real si ya se había
    *  sumado (ver /api/facturas/anular), nunca borra la fila. */
   async function anularFactura(f: FacturaConResolucion) {
     const confirmado = window.confirm(
       `¿Anular esta factura de ${f.proveedor} por ${moneda2(f.monto)}? ` +
-        (f.registrado.trim().toLowerCase().startsWith("ok") && !f.registrado.toLowerCase().includes("mes pasado")
+        (yaSeSumoAlGastoReal(f)
           ? "Ya se había sumado al Gasto Real de BD_CAPEX — se va a revertir ese monto."
           : "Todavía no se había sumado al Gasto Real, así que no hace falta tocar BD_CAPEX.")
     );
@@ -769,6 +831,18 @@ export default function Facturas() {
                   </td>
                   <td className="py-1.5 pr-3">
                     <CampoMes factura={f} onGuardado={(cambios) => actualizarFacturaLocal(f.filaExcel, cambios)} soloLectura={!puedeEditar} />
+                    {puedeEditar && yaSeSumoAlGastoReal(f) && f.resolucion && (
+                      <button
+                        type="button"
+                        className="text-xs underline block"
+                        style={{ color: "var(--texto-suave)" }}
+                        title="El campo Mes de arriba solo corrige la etiqueta: si el monto quedó sumado en un mes distinto de BD_CAPEX, usa esto para moverlo de verdad."
+                        onClick={() => moverMesFactura(f)}
+                        disabled={moviendo === f.filaExcel}
+                      >
+                        {moviendo === f.filaExcel ? "Moviendo…" : "¿No coincide con Excel? Mover"}
+                      </button>
+                    )}
                   </td>
                   <td className="py-1.5 pr-3">
                     <CampoEditable
