@@ -1031,6 +1031,10 @@ function FormularioNuevoProyecto({ onCancelar, onCreado }: { onCancelar: () => v
   const [grupoNegocio, setGrupoNegocio] = useState("");
   const [detalle, setDetalle] = useState("");
   const [prioridad, setPrioridad] = useState("");
+  // Los 3 montos de este formulario se ingresan todos en esta misma moneda — se
+  // convierten a USD en el servidor, nunca en el navegador (mismo criterio que
+  // registrar facturas).
+  const [moneda, setMoneda] = useState<"USD" | "PEN">("USD");
   const [presupuestoAprobado, setPresupuestoAprobado] = useState("");
   const [gastoRealInicial, setGastoRealInicial] = useState("");
   const [mesGastoReal, setMesGastoReal] = useState("");
@@ -1061,6 +1065,7 @@ function FormularioNuevoProyecto({ onCancelar, onCreado }: { onCancelar: () => v
           grupoNegocio,
           detalle: detalle.trim(),
           prioridad: prioridad.trim(),
+          moneda,
           presupuestoAprobado: Number(presupuestoAprobado),
           gastoRealInicial: gastoRealInicial ? Number(gastoRealInicial) : 0,
           mesGastoReal: mesGastoReal ? Number(mesGastoReal) : null,
@@ -1122,7 +1127,14 @@ function FormularioNuevoProyecto({ onCancelar, onCreado }: { onCancelar: () => v
           <input className="campo" value={prioridad} onChange={(e) => setPrioridad(e.target.value)} disabled={enviando} />
         </div>
         <div>
-          <span className="etiqueta mb-0">Presupuesto Aprobado (USD) *</span>
+          <span className="etiqueta mb-0">Moneda de los montos</span>
+          <select className="campo" value={moneda} onChange={(e) => setMoneda(e.target.value as "USD" | "PEN")} disabled={enviando}>
+            <option value="USD">Dólares (USD)</option>
+            <option value="PEN">Soles (PEN)</option>
+          </select>
+        </div>
+        <div>
+          <span className="etiqueta mb-0">Presupuesto Aprobado ({moneda}) *</span>
           <input
             type="number"
             className="campo"
@@ -1132,7 +1144,7 @@ function FormularioNuevoProyecto({ onCancelar, onCreado }: { onCancelar: () => v
           />
         </div>
         <div>
-          <span className="etiqueta mb-0">Gasto Real inicial (USD)</span>
+          <span className="etiqueta mb-0">Gasto Real inicial ({moneda})</span>
           <input
             type="number"
             className="campo"
@@ -1160,7 +1172,7 @@ function FormularioNuevoProyecto({ onCancelar, onCreado }: { onCancelar: () => v
           </select>
         </div>
         <div>
-          <span className="etiqueta mb-0">Monto Proyectado (USD)</span>
+          <span className="etiqueta mb-0">Monto Proyectado ({moneda})</span>
           <input
             type="number"
             className="campo"

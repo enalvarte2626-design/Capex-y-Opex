@@ -11,6 +11,7 @@ import {
   resolverArchivoPorShareUrl,
 } from "@/lib/sharepoint";
 import { leerCeldaCruda, leerWorkbook, ultimaFilaConDatosEscaneada } from "@/lib/capex-parse";
+import { TIPO_CAMBIO_POR_DEFECTO } from "@/lib/opex-constantes";
 
 export const dynamic = "force-dynamic";
 
@@ -35,16 +36,25 @@ export async function POST(req: NextRequest) {
   const grupoNegocio = String(body?.grupoNegocio ?? "").trim().toUpperCase();
   const detalle = String(body?.detalle ?? "").trim();
   const prioridad = String(body?.prioridad ?? "").trim();
-  const presupuestoAprobado = Number(body?.presupuestoAprobado);
+  // Los tres montos de este formulario (Presupuesto Aprobado, Gasto Real inicial, Monto
+  // Proyectado) se ingresan todos en la MISMA moneda — "PEN" (Soles, se convierte acá a
+  // USD con el tipo de cambio fijo de la app) o "USD" (ya en dólares, se usa tal cual).
+  // BD_CAPEX siempre guarda en USD; nunca se confía en una conversión hecha del lado del
+  // navegador, mismo criterio que ya usa el registro de facturas.
+  const moneda = body?.moneda === "PEN" ? "PEN" : "USD";
+  const tipoCambio = TIPO_CAMBIO_POR_DEFECTO;
+  const aUsd = (valor: number) => (moneda === "PEN" ? Math.round((valor / tipoCambio) * 100) / 100 : Math.round(valor * 100) / 100);
+
+  const presupuestoAprobado = aUsd(Number(body?.presupuestoAprobado));
   // Gasto Real inicial (opcional): un gasto ya ejecutado desde el momento de crear el
   // proyecto, cargado directo al mes indicado (misma columna "Real" que ya se edita en
   // la tabla) — así el Gasto Real no queda en $0 si el proyecto ya arrancó con gasto.
-  const gastoRealInicial = body?.gastoRealInicial != null && body?.gastoRealInicial !== "" ? Number(body.gastoRealInicial) : 0;
+  const gastoRealInicial = body?.gastoRealInicial != null && body?.gastoRealInicial !== "" ? aUsd(Number(body.gastoRealInicial)) : 0;
   const mesGastoReal = body?.mesGastoReal != null && body?.mesGastoReal !== "" ? Number(body.mesGastoReal) : null;
   // Monto Proyectado (opcional): mismo criterio que el Gasto Real inicial, pero cargado
   // en la columna "Proyectado" del mes indicado — para no dejar el Forecast en $0 si ya
   // se sabe cuándo se espera ejecutar el gasto.
-  const montoProyectado = body?.montoProyectado != null && body?.montoProyectado !== "" ? Number(body.montoProyectado) : 0;
+  const montoProyectado = body?.montoProyectado != null && body?.montoProyectado !== "" ? aUsd(Number(body.montoProyectado)) : 0;
   const mesProyectado = body?.mesProyectado != null && body?.mesProyectado !== "" ? Number(body.mesProyectado) : null;
 
   if (!["EMISIVO", "RECEPTIVO", "TRANSVERSAL"].includes(grupoNegocio)) {
