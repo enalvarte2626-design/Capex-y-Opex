@@ -151,7 +151,9 @@ interface TotalesProyecto {
  *  compararCierre.ts trabaja con `ProyectoCapex` crudo (sin resolver), y cada snapshot
  *  puede tener su propio "meses cerrados" distinto. */
 function totalesProyecto(p: { presupuestoAprobado: number; real: number[]; proyectado: number[] }, cerrados: number): TotalesProyecto {
-  const gastoReal = p.real.reduce((a, b) => a + b, 0);
+  // Mismo criterio que resolverProyecto en capex.ts: un mes todavía abierto (>= cerrados)
+  // nunca cuenta como Gasto Real, aunque esa celda ya tenga algo escrito.
+  const gastoReal = p.real.slice(0, cerrados).reduce((a, b) => a + b, 0);
   const forecast = p.proyectado.slice(cerrados).reduce((a, b) => a + b, 0);
   return { presupuestoAprobado: p.presupuestoAprobado, gastoReal, forecast, diferencia: p.presupuestoAprobado - gastoReal - forecast };
 }

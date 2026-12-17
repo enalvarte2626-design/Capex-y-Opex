@@ -101,15 +101,17 @@ export const NOMBRES_MES_CIERRE = [
 ];
 
 /**
- * Aplica el "mes de cierre" (1-12: último mes con Gasto Real cerrado) a un proyecto:
- * de ahí para atrás cuenta el Real, de ahí en adelante el Proyectado (Forecast) — misma
- * regla que ya usan las fórmulas de BD_CAPEX (GASTO REAL = suma de los 12 reales,
- * FORESCAST = suma del proyectado solo de los meses posteriores al cierre), pero
- * calculada aquí para poder mover el cierre sin tocar el Excel.
+ * Aplica el "mes de cierre" (1-12: último mes con Gasto Real cerrado) a un proyecto: de
+ * ahí para atrás cuenta el Real, de ahí en adelante el Proyectado (Forecast) —
+ * exclusivo, nunca los dos juntos. Un mes TODAVÍA ABIERTO ignora por completo cualquier
+ * Real que ya tenga esa celda (ej. una factura vieja que sumó antes de que existiera
+ * este corte, o algo escrito a mano en el Excel): mientras ese mes no se cierre de
+ * verdad, para el Dashboard/Presupuesto sigue siendo 100% Forecast — nunca se mezcla
+ * Real y Proyectado del mismo mes, ni se cuenta un Real que todavía no es definitivo.
  */
 export function resolverProyecto(p: ProyectoCapex, mesCierre: number): ProyectoResuelto {
-  const meses = p.real.map((real, i) => real + (i >= mesCierre ? p.proyectado[i] : 0));
-  const gastoReal = p.real.reduce((a, b) => a + b, 0);
+  const meses = p.real.map((real, i) => (i < mesCierre ? real : p.proyectado[i]));
+  const gastoReal = p.real.slice(0, mesCierre).reduce((a, b) => a + b, 0);
   const forecast = p.proyectado.slice(mesCierre).reduce((a, b) => a + b, 0);
   const diferencia = p.presupuestoAprobado - gastoReal - forecast;
   return { ...p, meses, gastoReal, forecast, diferencia };
