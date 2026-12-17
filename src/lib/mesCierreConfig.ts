@@ -112,16 +112,27 @@ async function reescribirFormulaForecastOpex(config: ConfiguracionSharePoint, ar
   // Meses que quedan POR DELANTE de mesCorte (ej. cerrado Octubre -> Noviembre y
   // Diciembre) — esos son los únicos que la fórmula de Forecast debe seguir sumando.
   const mesesRestantes = Array.from({ length: 12 - mesCorte }, (_, i) => mesCorte + i + 1);
-  const formulaForecast =
-    mesesRestantes.length > 0
-      ? `=SUMA(${mesesRestantes.map((m) => `[@[Gasto Proyectado ${NOMBRES_MES_CIERRE[m - 1]}]]`).join("+")})`
-      : 0;
+  // Columnas de "Gasto Proyectado <mes>" (ej. Noviembre=AE, Diciembre=AG) por número de
+  // columna — para armar la fórmula con referencias de celda normales ("=SUMA(AE2+AG2)"),
+  // NO con referencias de Tabla de Excel ("[@[Gasto Proyectado Diciembre]]"): esas
+  // últimas se rompen con "#¿NOMBRE?" al escribirse por esta misma API (funcionan bien
+  // si alguien las teclea a mano en Excel, pero no si se escriben así por Graph) — esto
+  // es justo lo que pasó la primera vez que se armó este arreglo.
+  const columnasProyectadoRestantes = mesesRestantes.map((m) => columnaALetra(COL_PPTO_OPEX.primerMesProyectado + (m - 1) * 2));
 
   const valoresColumna: Array<string | number> = [];
   for (let fila = 2; fila <= ultimaFila; fila++) {
-    // Filas que no son una línea de gasto (vacías, o algún subtotal suelto): se
-    // preservan tal cual, igual que ya hace CAPEX en su propio cierre.
-    valoresColumna.push(filasLinea.has(fila) ? formulaForecast : leerCeldaCruda(wb, hoja, `${colForecast}${fila}`));
+    if (!filasLinea.has(fila)) {
+      // Filas que no son una línea de gasto (vacías, o algún subtotal suelto): se
+      // preservan tal cual, igual que ya hace CAPEX en su propio cierre.
+      valoresColumna.push(leerCeldaCruda(wb, hoja, `${colForecast}${fila}`));
+      continue;
+    }
+    valoresColumna.push(
+      columnasProyectadoRestantes.length > 0
+        ? `=SUMA(${columnasProyectadoRestantes.map((c) => `${c}${fila}`).join("+")})`
+        : 0
+    );
   }
 
   await escribirColumna(config, archivo, hoja, colForecast, 2, ultimaFila, valoresColumna);
