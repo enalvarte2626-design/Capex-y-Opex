@@ -10,10 +10,10 @@ import {
   listarNombresCarpeta,
 } from "./sharepoint";
 import { MES_CIERRE_POR_DEFECTO } from "./opex-constantes";
-import { COL_PPTO_OPEX, extraerPresupuestoOpex } from "./opex-parse";
-import { leerCeldaCruda, leerWorkbook, ultimaFilaConDatos } from "./capex-parse";
+import { COL_FACTURAS_OPEX, COL_PPTO_OPEX, extraerFacturasOpex, extraerPresupuestoOpex } from "./opex-parse";
+import { COL_BD, COL_FACTURAS, extraerFacturas, extraerProyectos, leerCeldaCruda, leerWorkbook, ultimaFilaConDatos } from "./capex-parse";
 import { columnaALetra } from "./capex-editable";
-import { NOMBRES_MES_CIERRE } from "./capex";
+import { NOMBRES_MES_CIERRE, resolverFacturaABDCapex } from "./capex";
 
 /**
  * "Mes de cierre" (1-12) guardado EN EL PROPIO EXCEL — no en localStorage ni en código —
@@ -127,17 +127,144 @@ async function reescribirFormulaForecastOpex(config: ConfiguracionSharePoint, ar
   await escribirColumna(config, archivo, hoja, colForecast, 2, ultimaFila, valoresColumna);
 }
 
+/**
+ * Suma de golpe, al Gasto Real de "Presupuesto 2026", TODAS las facturas de OPEX del mes
+ * `mes` que quedaron "pendiente de cierre" al registrarlas (ver
+ * /api/opex/facturas/registrar) — se llama justo al CERRAR ese mes, nunca al reabrirlo.
+ * Agrupa por línea presupuestal (ya guardada en cada factura, sin ambigüedad) y hace una
+ * sola suma por línea, no una escritura por factura. Cada factura aplicada pasa a
+ * "ok (sumado al cerrar <mes>)" — así, si el mes se reabre y se cierra de nuevo más
+ * adelante, esta misma función solo vuelve a sumar las facturas NUEVAS que se hayan
+ * registrado mientras tanto, nunca las que ya se aplicaron antes (evita sumar dos veces).
+ */
+async function aplicarFacturasPendientesOpex(config: ConfiguracionSharePoint, archivo: ArchivoResuelto, mes: number): Promise<void> {
+  const hojaPresupuesto = process.env.SP_OPEX_HOJA_PRESUPUESTO?.trim() || "Presupuesto 2026";
+  const hojaFacturas = process.env.SP_OPEX_HOJA_FACTURAS?.trim() || "Facturas Opex - App";
+
+  const contenido = await descargarContenido(config, archivo);
+  const wb = leerWorkbook(contenido);
+  const facturas = extraerFacturasOpex(wb, hojaFacturas).filter((f) => f.mes === mes && f.registrado === "pendiente de cierre");
+  if (facturas.length === 0) return;
+
+  const porLinea = new Map<number, number>();
+  const facturasSinLinea: number[] = [];
+  for (const f of facturas) {
+    if (!f.filaPresupuesto) {
+      facturasSinLinea.push(f.filaExcel);
+      continue;
+    }
+    porLinea.set(f.filaPresupuesto, (porLinea.get(f.filaPresupuesto) ?? 0) + f.monto);
+  }
+
+  const colReal = columnaALetra(COL_PPTO_OPEX.primerMesReal + (mes - 1) * 2);
+  for (const [filaPresupuesto, suma] of porLinea) {
+    const direccionReal = `${colReal}${filaPresupuesto}`;
+    const valorActual = await leerCelda(config, archivo, hojaPresupuesto, direccionReal);
+    await escribirCelda(config, archivo, hojaPresupuesto, direccionReal, valorActual + suma);
+  }
+
+  const colRegistrado = columnaALetra(COL_FACTURAS_OPEX.registrado);
+  const nombreMes = NOMBRES_MES_CIERRE[mes - 1];
+  for (const f of facturas) {
+    if (facturasSinLinea.includes(f.filaExcel)) continue; // se avisan aparte, quedan "pendiente" para revisar a mano
+    await escribirCelda(config, archivo, hojaFacturas, `${colRegistrado}${f.filaExcel}`, `ok (sumado al cerrar ${nombreMes})`);
+  }
+
+  if (facturasSinLinea.length > 0) {
+    throw new ErrorSharePoint(
+      `${nombreMes} se cerró y se sumaron las facturas con línea de gasto guardada, pero ${facturasSinLinea.length} factura(s) (fila ${facturasSinLinea.join(", fila ")}) no tienen guardada la línea de gasto — revísalas a mano, quedaron en el historial sin sumar.`
+    );
+  }
+}
+
 /** Cierra o reabre un mes (ver `escribirMesCierre`) Y mantiene al día la fórmula de
  *  FORECAST del archivo en vivo — así nunca queda desincronizada, ni al avanzar ni al
- *  retroceder el marcador. Reemplaza llamar a `escribirMesCierre` directo desde las
- *  rutas de la API. */
+ *  retroceder el marcador. Al CERRAR (nunca al reabrir) también aplica de golpe todas
+ *  las facturas de ese mes que quedaron "pendiente de cierre" al registrarlas. Reemplaza
+ *  llamar a `escribirMesCierre` directo desde las rutas de la API.
+ */
 export async function escribirMesCierreYActualizarForecast(
   config: ConfiguracionSharePoint,
   archivo: ArchivoResuelto,
-  mes: number
+  mes: number,
+  /** true = este cambio CIERRA un mes (avanza el marcador) — aplica las facturas
+   *  pendientes de ese mes. false = lo REABRE (retrocede) — no toca ninguna factura. */
+  esCierre: boolean
 ): Promise<void> {
   await escribirMesCierre(config, archivo, mes);
   await reescribirFormulaForecastOpex(config, archivo, mes);
+  if (esCierre) {
+    await aplicarFacturasPendientesOpex(config, archivo, mes);
+  }
+}
+
+const HOJA_FACTURAS_CAPEX = "Control de Facturas-Capex 25fEB";
+
+/**
+ * Igual que `aplicarFacturasPendientesOpex`, pero para CAPEX: suma de golpe, al Gasto
+ * Real de BD_CAPEX, todas las facturas del mes `mes` que quedaron "pendiente de cierre"
+ * al registrarlas (ver /api/facturas/registrar) — se llama justo al CERRAR ese mes. A
+ * diferencia de OPEX, una factura de CAPEX no guarda la fila de BD_CAPEX de forma
+ * directa — hay que resolverla por texto (mismo criterio que ya usa `editar-monto`,
+ * `resolverFacturaABDCapex`); si no se puede resolver con certeza, esa factura queda
+ * "pendiente" para revisar a mano, nunca se adivina.
+ */
+async function aplicarFacturasPendientesCapex(config: ConfiguracionSharePoint, archivo: ArchivoResuelto, mes: number): Promise<void> {
+  const hojaProyectos = process.env.SP_CAPEX_HOJA?.trim() || "BD_CAPEX";
+
+  const contenido = await descargarContenido(config, archivo);
+  const wb = leerWorkbook(contenido);
+  const proyectos = extraerProyectos(wb, hojaProyectos);
+  const facturas = extraerFacturas(wb, HOJA_FACTURAS_CAPEX).filter((f) => f.mesReal === mes && f.registrado === "pendiente de cierre");
+  if (facturas.length === 0) return;
+
+  const porProyecto = new Map<number, number>();
+  const facturasSinResolver: number[] = [];
+  for (const f of facturas) {
+    const resolucion = resolverFacturaABDCapex(f, proyectos);
+    if (!resolucion) {
+      facturasSinResolver.push(f.filaExcel);
+      continue;
+    }
+    porProyecto.set(resolucion.filaProyecto, (porProyecto.get(resolucion.filaProyecto) ?? 0) + f.monto);
+  }
+
+  const colReal = columnaALetra(COL_BD.primerMesReal + (mes - 1) * 2);
+  for (const [filaProyecto, suma] of porProyecto) {
+    const direccionReal = `${colReal}${filaProyecto}`;
+    const valorActual = await leerCelda(config, archivo, hojaProyectos, direccionReal);
+    await escribirCelda(config, archivo, hojaProyectos, direccionReal, valorActual + suma);
+  }
+
+  const colRegistrado = columnaALetra(COL_FACTURAS.registrado);
+  const nombreMes = NOMBRES_MES_CIERRE[mes - 1];
+  for (const f of facturas) {
+    if (facturasSinResolver.includes(f.filaExcel)) continue; // se avisan aparte, quedan "pendiente" para revisar a mano
+    await escribirCelda(config, archivo, HOJA_FACTURAS_CAPEX, `${colRegistrado}${f.filaExcel}`, `ok (sumado al cerrar ${nombreMes})`);
+  }
+
+  if (facturasSinResolver.length > 0) {
+    throw new ErrorSharePoint(
+      `${nombreMes} se cerró y se sumaron las facturas que se pudieron identificar, pero ${facturasSinResolver.length} factura(s) (fila ${facturasSinResolver.join(", fila ")}) no se pueden emparejar con certeza a un proyecto/mes de BD_CAPEX — revísalas a mano, quedaron en el historial sin sumar.`
+    );
+  }
+}
+
+/** Igual que `escribirMesCierreYActualizarForecast`, pero para CAPEX — CAPEX no
+ *  mantiene al día ninguna fórmula de Forecast desde acá (eso sigue siendo responsabilidad
+ *  de "Generar archivo de cierre" en /api/capex/cerrar-mes, sin cambios). */
+export async function escribirMesCierreCapexYAplicarPendientes(
+  config: ConfiguracionSharePoint,
+  archivo: ArchivoResuelto,
+  mes: number,
+  /** true = este cambio CIERRA un mes (avanza el marcador) — aplica las facturas
+   *  pendientes de ese mes. false = lo REABRE (retrocede) — no toca ninguna factura. */
+  esCierre: boolean
+): Promise<void> {
+  await escribirMesCierre(config, archivo, mes);
+  if (esCierre) {
+    await aplicarFacturasPendientesCapex(config, archivo, mes);
+  }
 }
 
 /**

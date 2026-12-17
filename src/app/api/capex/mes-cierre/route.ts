@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ErrorSharePoint, camposFaltantes, obtenerConfiguracionSharePoint, resolverArchivoPorShareUrl } from "@/lib/sharepoint";
-import { leerMesCierre, escribirMesCierre, mesesCerradosPorNombreArchivo } from "@/lib/mesCierreConfig";
+import { leerMesCierre, escribirMesCierreCapexYAplicarPendientes, mesesCerradosPorNombreArchivo } from "@/lib/mesCierreConfig";
 import { NOMBRES_MES_CIERRE } from "@/lib/capex";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +38,11 @@ export async function GET() {
  * error. Separado a propósito de "Generar archivo de cierre" (/api/capex/cerrar-mes,
  * que solo crea el archivo nuevo): generar el archivo ya no cierra nada por sí solo —
  * hay que venir acá explícitamente cuando el mes esté realmente completo.
+ *
+ * Cerrar un mes también suma de golpe, al Gasto Real, todas las facturas de ese mes que
+ * quedaron "pendiente de cierre" al registrarlas (nunca suman solas al registrarlas, ver
+ * /api/facturas/registrar). Reabrir un mes NO deshace esa suma — solo permite que las
+ * facturas NUEVAS de ese mes vuelvan a quedar "pendiente de cierre" en vez de frozen.
  */
 export async function POST(request: Request) {
   const config = obtenerConfiguracionSharePoint();
@@ -58,9 +63,9 @@ export async function POST(request: Request) {
 
     if (mesNuevo === mesCierreActual - 1) {
       // Reabrir: retrocede exactamente el último mes cerrado, nunca más de uno de un
-      // salto. De acá en adelante una factura nueva de ese mes vuelve a sumar al Gasto
-      // Real al registrarla — tal como era antes de haberlo cerrado.
-      await escribirMesCierre(config, archivo, mesNuevo);
+      // salto. De acá en adelante una factura nueva de ese mes vuelve a quedar
+      // "pendiente de cierre" en vez de frozen — tal como era antes de haberlo cerrado.
+      await escribirMesCierreCapexYAplicarPendientes(config, archivo, mesNuevo, false);
       return NextResponse.json({
         ok: true,
         mesCierre: mesNuevo,
@@ -83,7 +88,7 @@ export async function POST(request: Request) {
       );
     }
 
-    await escribirMesCierre(config, archivo, mesNuevo);
+    await escribirMesCierreCapexYAplicarPendientes(config, archivo, mesNuevo, true);
     return NextResponse.json({ ok: true, mesCierre: mesNuevo, nombreMesCierre: NOMBRES_MES_CIERRE[mesNuevo - 1] });
   } catch (e) {
     const mensaje = e instanceof ErrorSharePoint ? e.message : `Error inesperado: ${(e as Error).message}`;

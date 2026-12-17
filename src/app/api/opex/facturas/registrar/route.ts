@@ -6,14 +6,11 @@ import {
   camposFaltantesOpex,
   crearHojaSiNoExiste,
   descargarContenido,
-  escribirCelda,
   escribirFila,
-  leerCelda,
   obtenerConfiguracionOpex,
   resolverArchivoPorShareUrl,
 } from "@/lib/sharepoint";
 import {
-  COL_PPTO_OPEX,
   ENCABEZADOS_FACTURAS_OPEX,
   ENCABEZADOS_MONTO_EUROS_OPEX,
   extraerFacturasOpex,
@@ -85,20 +82,19 @@ interface CuerpoRegistro {
  * Registra una factura de OPEX desde cero (la hoja "Facturas Opex - App" no existía
  * antes de este módulo — se crea sola la primera vez que hace falta, con encabezados).
  * La línea de gasto se elige de antemano (Grupo→Subgrupo→Línea, ya resuelta a una fila
- * puntual de "Presupuesto 2026") — nunca se adivina por texto. Suma el monto al Gasto
- * Real del mes correspondiente sin reemplazar lo que ya hubiera (una línea puede tener
- * varias facturas en el mismo mes).
+ * puntual de "Presupuesto 2026") — nunca se adivina por texto.
+ *
+ * NUNCA suma al Gasto Real acá mismo — solo queda en el historial, marcada "pendiente de
+ * cierre" (o "mes pasado" si el mes ya estaba cerrado). El Gasto Real del mes se actualiza
+ * de una sola vez, con el total de todas las facturas pendientes de ese mes, recién
+ * cuando el mes se cierra (ver /api/opex/mes-cierre) — así el Dashboard nunca mezcla
+ * gasto todavía corregible con el gasto ya definitivo de un mes cerrado.
  *
  * El monto se puede ingresar en Soles SIN IGV (así llegan la mayoría de las facturas
  * locales) o directo en Dólares (para proveedores extranjeros que ya facturan en USD).
  * Cuando es en Soles, se convierte acá a USD con el tipo de cambio fijo de la app
  * (`TIPO_CAMBIO_POR_DEFECTO`, hoy 3.4) — ese USD es el que de verdad se suma al Gasto
  * Real; nunca se confía en un monto en USD calculado del lado del navegador.
- *
- * NOTA: esta misma lógica también vive en /api/opex/agregar-linea — se mantuvieron
- * ambas rutas equivalentes a propósito porque no fue posible confirmar cuál de las dos
- * llama de verdad el formulario en producción (verificar en la pestaña Red del
- * navegador y, una vez confirmado, eliminar la ruta que no se use).
  */
 export async function POST(request: Request) {
   const config = obtenerConfiguracionOpex();
@@ -161,13 +157,14 @@ export async function POST(request: Request) {
     const hojaPresupuesto = process.env.SP_OPEX_HOJA_PRESUPUESTO?.trim() || "Presupuesto 2026";
     const hojaFacturas = process.env.SP_OPEX_HOJA_FACTURAS?.trim() || "Facturas Opex - App";
 
-    // Un mes ya CERRADO sí se puede registrar (queda en el historial de "Facturas Opex -
-    // App"), pero NUNCA suma al Gasto Real de Presupuesto 2026 — ese presupuesto ya se
-    // dio por cerrado para ese mes. "Cerrado" no es "mes calendario pasado": es el mismo
-    // mes de cierre que usa el Dashboard para separar Real de Forecast, guardado en el
-    // Excel (hoja "Config App") y ajustable desde el botón "Cerrar mes" en Presupuesto
-    // OPEX — así, de Agosto en adelante (mientras no se cierre Agosto también) toda
-    // factura nueva SÍ suma automáticamente al presupuesto, sin depender del calendario.
+    // Una factura NUNCA suma al Gasto Real de Presupuesto 2026 al registrarla — ni
+    // siquiera la de un mes todavía abierto. Queda en el historial de "Facturas Opex -
+    // App" como "pendiente de cierre", y recién se suma TODA DE GOLPE cuando ese mes se
+    // cierra de verdad (ver /api/opex/mes-cierre) — así el Dashboard nunca mezcla gasto
+    // "provisional" de un mes que todavía se puede seguir corrigiendo con el gasto ya
+    // definitivo. Un mes YA cerrado (`esMesPasado`) sigue frozen para siempre: la factura
+    // queda en el historial pero nunca se suma (ni ahora ni después), porque ese
+    // presupuesto ya se presentó como cerrado.
     const mesCierre = await leerMesCierre(config, archivo);
     const esMesPasado = mes <= mesCierre;
 
@@ -211,7 +208,7 @@ export async function POST(request: Request) {
       numeroComprobante?.trim() ?? "",
       linea.responsable,
       comentario?.trim() ?? "",
-      esMesPasado ? "ok (mes pasado, no afecta presupuesto)" : "ok",
+      esMesPasado ? "ok (mes pasado, no afecta presupuesto)" : "pendiente de cierre",
       montoSoles ?? "",
       tipoCambio,
       linea.subNegocio,
@@ -221,33 +218,17 @@ export async function POST(request: Request) {
       moneda === "EUR" ? tipoCambioEur : "",
     ]);
 
-    // Un mes pasado queda solo en el historial — nunca toca Presupuesto 2026.
-    if (esMesPasado) {
-      return NextResponse.json({
-        ok: true,
-        monto,
-        montoSoles,
-        tipoCambio,
-        presupuestoActualizado: false,
-        aviso: `Mes pasado: la factura quedó registrada en el historial, pero no se sumó al Gasto Real de ${hojaPresupuesto}.`,
-      });
-    }
-
-    const colReal = columnaALetra(COL_PPTO_OPEX.primerMesReal + (mes - 1) * 2);
-    const direccionReal = `${colReal}${filaPresupuesto}`;
-    const valorActual = await leerCelda(config, archivo, hojaPresupuesto, direccionReal);
-    const nuevoValor = valorActual + monto;
-    await escribirCelda(config, archivo, hojaPresupuesto, direccionReal, nuevoValor);
-
+    // Nunca se suma acá — ni mes pasado (frozen para siempre) ni mes abierto (queda
+    // "pendiente de cierre", se suma de golpe recién cuando ese mes se cierre).
     return NextResponse.json({
       ok: true,
       monto,
       montoSoles,
       tipoCambio,
-      presupuestoActualizado: true,
-      celdaActualizada: `${hojaPresupuesto}!${direccionReal}`,
-      gastoRealAnterior: valorActual,
-      gastoRealNuevo: nuevoValor,
+      presupuestoActualizado: false,
+      aviso: esMesPasado
+        ? `Mes pasado: la factura quedó registrada en el historial, pero no se sumó al Gasto Real de ${hojaPresupuesto}.`
+        : `Queda pendiente de cierre — se va a sumar al Gasto Real de ${hojaPresupuesto} recién cuando se cierre ese mes.`,
     });
   } catch (e) {
     const mensaje = e instanceof ErrorSharePoint ? e.message : `Error inesperado: ${(e as Error).message}`;

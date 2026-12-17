@@ -27,6 +27,12 @@ export async function GET() {
  * último mes cerrado), siempre de a un mes a la vez para que no se salte ninguno por
  * error: cerrar Agosto exige que el mes de cierre actual sea Julio; reabrir Agosto exige
  * que el mes de cierre actual sea, justamente, Agosto.
+ *
+ * Cerrar un mes también suma de golpe, al Gasto Real, todas las facturas de ese mes que
+ * quedaron "pendiente de cierre" al registrarlas (nunca suman solas al registrarlas, ver
+ * /api/opex/facturas/registrar). Reabrir un mes NO deshace esa suma — solo permite que
+ * las facturas NUEVAS de ese mes vuelvan a quedar "pendiente de cierre" en vez de
+ * frozen, para sumarse en el próximo cierre.
  */
 export async function POST(request: Request) {
   const config = obtenerConfiguracionOpex();
@@ -47,9 +53,9 @@ export async function POST(request: Request) {
 
     if (mesNuevo === mesCierreActual - 1) {
       // Reabrir: retrocede exactamente el último mes cerrado, nunca más de uno de un
-      // salto. De acá en adelante una factura nueva de ese mes vuelve a sumar al Gasto
-      // Real al registrarla — tal como era antes de haberlo cerrado.
-      await escribirMesCierreYActualizarForecast(config, archivo, mesNuevo);
+      // salto. De acá en adelante una factura nueva de ese mes vuelve a quedar
+      // "pendiente de cierre" en vez de frozen — tal como era antes de haberlo cerrado.
+      await escribirMesCierreYActualizarForecast(config, archivo, mesNuevo, false);
       return NextResponse.json({
         ok: true,
         mesCierre: mesNuevo,
@@ -72,7 +78,7 @@ export async function POST(request: Request) {
       );
     }
 
-    await escribirMesCierreYActualizarForecast(config, archivo, mesNuevo);
+    await escribirMesCierreYActualizarForecast(config, archivo, mesNuevo, true);
     return NextResponse.json({
       ok: true,
       mesCierre: mesNuevo,
