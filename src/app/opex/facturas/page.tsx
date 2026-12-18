@@ -26,6 +26,15 @@ interface Respuesta {
   actualizadoEn: string;
 }
 
+/** true si esta factura de verdad llegó a sumar su monto al Gasto Real de "Presupuesto
+ *  2026" — "ok" a secas (se sumó al registrarla) u "ok (sumado al cerrar ...)" (se sumó
+ *  de golpe al cerrar un mes, bajo el esquema anterior). "pendiente de cierre" y "...mes
+ *  pasado..." nunca llegaron a sumar nada. */
+function yaSeSumoAlGastoReal(f: { registrado: string }): boolean {
+  const estado = f.registrado.trim().toLowerCase();
+  return estado.startsWith("ok") && !estado.includes("mes pasado");
+}
+
 /** Mismo formulario "en blanco" tanto para el estado inicial como para limpiarlo por
  *  completo después de cada registro — así no queda ningún campo pegado de la factura
  *  anterior. */
@@ -99,6 +108,42 @@ export default function FacturasOpex() {
     setDatos((prev) =>
       prev ? { ...prev, facturas: prev.facturas.map((f) => (f.filaExcel === filaExcel ? { ...f, ...cambios } : f)) } : prev
     );
+  }
+
+  const [anulando, setAnulando] = useState<number | null>(null);
+
+  /** Anula una factura que no debía registrarse — revierte el Gasto Real si ya se había
+   *  sumado (ver /api/opex/facturas/anular), nunca borra la fila. */
+  async function anularFactura(f: FacturaOpex) {
+    const confirmado = window.confirm(
+      `¿Anular esta factura de ${f.proveedor} por ${moneda2(f.monto)}? ` +
+        (yaSeSumoAlGastoReal(f)
+          ? "Ya se había sumado al Gasto Real de Presupuesto 2026 — se va a revertir ese monto."
+          : "Todavía no se había sumado al Gasto Real, así que no hace falta tocar el presupuesto.")
+    );
+    if (!confirmado) return;
+
+    setAnulando(f.filaExcel);
+    try {
+      const res = await fetch("/api/opex/facturas/anular", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filaFactura: f.filaExcel }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "No se pudo anular la factura.");
+      actualizarFacturaLocal(f.filaExcel, { registrado: `anulada (estaba: ${f.registrado})` });
+      setMensaje({
+        tipo: "ok",
+        texto: json.gastoRealRevertido
+          ? `Factura anulada. Gasto Real: ${moneda2(json.gastoRealAnterior)} → ${moneda2(json.gastoRealNuevo)}.`
+          : "Factura anulada (no afectaba el Gasto Real).",
+      });
+    } catch (e) {
+      setMensaje({ tipo: "error", texto: (e as Error).message });
+    } finally {
+      setAnulando(null);
+    }
   }
 
   async function cargar() {
@@ -530,7 +575,7 @@ export default function FacturasOpex() {
             : "El Excel descargado trae todas las columnas completas y viene ordenado por Línea de Gasto — la tabla de abajo muestra las más recientes primero. Busca por Proveedor, RUC o N° de Comprobante para encontrar cualquier otra."}
         </p>
         <div className="overflow-x-auto p-4">
-          <table className="border-collapse" style={{ tableLayout: "fixed", width: "100%", minWidth: 1730 }}>
+          <table className="border-collapse" style={{ tableLayout: "fixed", width: "100%", minWidth: 1850 }}>
             <colgroup>
               <col style={{ width: 100 }} />
               <col style={{ width: 130 }} />
@@ -544,6 +589,7 @@ export default function FacturasOpex() {
               <col style={{ width: 150 }} />
               <col style={{ width: 110 }} />
               <col style={{ width: 250 }} />
+              <col style={{ width: 120 }} />
             </colgroup>
             <thead>
               <tr className="text-left" style={{ color: "var(--texto-suave)" }}>
@@ -559,6 +605,7 @@ export default function FacturasOpex() {
                 <th className="py-2 pr-3 text-xs font-semibold">N° Comprobante</th>
                 <th className="py-2 pr-3 text-xs font-semibold">RUC</th>
                 <th className="py-2 pr-3 text-xs font-semibold">Comentario</th>
+                <th className="py-2 pr-3 text-xs font-semibold">Estado</th>
               </tr>
             </thead>
             <tbody>
@@ -646,11 +693,29 @@ export default function FacturasOpex() {
                       onGuardado={(v) => actualizarFacturaLocal(f.filaExcel, { comentario: String(v) })}
                     />
                   </td>
+                  <td className="py-1.5 pr-3 text-xs">
+                    {f.registrado.trim().toLowerCase().startsWith("anulada") ? (
+                      <span style={{ color: "var(--peligro)" }} title={f.registrado}>
+                        Anulada
+                      </span>
+                    ) : puedeEditar ? (
+                      <button
+                        type="button"
+                        className="boton-secundario text-xs"
+                        onClick={() => anularFactura(f)}
+                        disabled={anulando === f.filaExcel}
+                      >
+                        {anulando === f.filaExcel ? "Anulando…" : "Anular"}
+                      </button>
+                    ) : (
+                      <span style={{ color: "var(--texto-suave)" }}>{f.registrado}</span>
+                    )}
+                  </td>
                 </tr>
               ))}
               {(datos?.facturas ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={12} className="py-4 text-center text-sm" style={{ color: "var(--texto-suave)" }}>
+                  <td colSpan={13} className="py-4 text-center text-sm" style={{ color: "var(--texto-suave)" }}>
                     Todavía no hay facturas registradas desde la app.
                   </td>
                 </tr>
